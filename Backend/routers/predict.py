@@ -4,99 +4,85 @@ from services.predictor import AIDetector
 import tempfile
 import os
 
+# 🔑 BẮT BUỘC PHẢI CÓ
 router = APIRouter()
 
-# Initialize detector
-detector = AIDetector()
+# Load detector (1 lần khi server start)
+detector = AIDetector(model_dir="model")
+
 
 class TextRequest(BaseModel):
     text: str
 
+
 @router.post("/predict/text")
 async def predict_text(request: TextRequest):
-    """
-    Predict if text is AI-generated
-    """
-    try:
-        if not request.text.strip():
-            raise HTTPException(status_code=400, detail="Text cannot be empty")
-        
-        result = detector.predict(request.text)
-        return {
-            "success": True,
-            "ai_score": result["ai_score"],
-            "human_score": result["human_score"],
-            "prediction": result["prediction"],
-            "confidence": result["confidence"]
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    if not request.text.strip():
+        raise HTTPException(status_code=400, detail="Text cannot be empty")
+
+    if not detector.is_ready():
+        raise HTTPException(
+            status_code=503,
+            detail="Model not ready"
+        )
+
+    return {
+        "success": True,
+        **detector.predict(request.text)
+    }
+
 
 @router.post("/predict/file")
 async def predict_file(file: UploadFile = File(...)):
-    """
-    Predict if file content is AI-generated
-    Supports: .txt, .pdf, .docx
-    """
+    allowed_extensions = [".txt", ".pdf", ".docx"]
+    ext = os.path.splitext(file.filename)[1].lower()
+
+    if ext not in allowed_extensions:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file type: {ext}"
+        )
+
+    with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
+        content = await file.read()
+        tmp.write(content)
+        tmp_path = tmp.name
+
     try:
-        # Check file type
-        allowed_extensions = ['.txt', '.pdf', '.docx']
-        file_extension = os.path.splitext(file.filename)[1].lower()
-        
-        if file_extension not in allowed_extensions:
+        text = ""
+
+        if ext == ".txt":
+            with open(tmp_path, "r", encoding="utf-8") as f:
+                text = f.read()
+
+        elif ext == ".pdf":
+            import PyPDF2
+            with open(tmp_path, "rb") as f:
+                reader = PyPDF2.PdfReader(f)
+                text = "".join(p.extract_text() or "" for p in reader.pages)
+
+        elif ext == ".docx":
+            from docx import Document
+            doc = Document(tmp_path)
+            text = "\n".join(p.text for p in doc.paragraphs)
+
+        if not text.strip():
+            raise HTTPException(status_code=400, detail="File is empty")
+
+        if not detector.is_ready():
             raise HTTPException(
-                status_code=400, 
-                detail=f"File type not supported. Allowed: {allowed_extensions}"
+                status_code=503,
+                detail="Model not ready"
             )
-        
-        # Save uploaded file temporarily
-        with tempfile.NamedTemporaryFile(delete=False, suffix=file_extension) as tmp_file:
-            content = await file.read()
-            tmp_file.write(content)
-            tmp_path = tmp_file.name
-        
-        try:
-            # Extract text based on file type
-            text = ""
-            if file_extension == '.txt':
-                with open(tmp_path, 'r', encoding='utf-8') as f:
-                    text = f.read()
-            elif file_extension == '.pdf':
-                import PyPDF2
-                with open(tmp_path, 'rb') as f:
-                    pdf_reader = PyPDF2.PdfReader(f)
-                    for page in pdf_reader.pages:
-                        text += page.extract_text()
-            elif file_extension == '.docx':
-                from docx import Document
-                doc = Document(tmp_path)
-                text = '\n'.join([para.text for para in doc.paragraphs])
-            
-            # Clean up temp file
-            os.unlink(tmp_path)
-            
-            if not text.strip():
-                raise HTTPException(status_code=400, detail="File appears to be empty")
-            
-            # Predict
-            result = detector.predict(text)
-            
-            return {
-                "success": True,
-                "filename": file.filename,
-                "text_preview": text[:500] + "..." if len(text) > 500 else text,
-                "ai_score": result["ai_score"],
-                "human_score": result["human_score"],
-                "prediction": result["prediction"],
-                "confidence": result["confidence"]
-            }
-            
-        except Exception as e:
-            if os.path.exists(tmp_path):
-                os.unlink(tmp_path)
-            raise HTTPException(status_code=500, detail=f"Error processing file: {str(e)}")
-            
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+
+        result = detector.predict(text)
+
+        return {
+            "success": True,
+            "filename": file.filename,
+            "preview": text[:300],
+            **result
+        }
+
+    finally:
+        os.unlink(tmp_path)
