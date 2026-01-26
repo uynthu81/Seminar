@@ -5,7 +5,7 @@ import tempfile
 import os
 
 router = APIRouter()
-
+#.
 # Initialize detector
 detector = AIDetector()
 
