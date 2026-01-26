@@ -21,3 +21,12 @@
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+
+Backend/model/*.bin
+Backend/model/*.pt
+Backend/model/*.onnx
+Backend/model/*.h5
+Backend/model/__pycache__/
+node_modules/
+dist/
+build/
